@@ -1,15 +1,9 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { app } from './app.js';
-import { initializeQueue, closeQueue, startRetryWorker, startDlqEvictionTask, listDlqEntries, writeToDlq, type DlqEntry } from './queue.js';
-import { evidenceStore, initializeMatchStore, matchStore } from './store/index.js';
-import {
-  circuitBreakerConfigFromEnv,
-  initializeCircuitBreaker,
-  closeCircuitBreakerStore,
-} from './services/circuit-breaker.js';
-import { PollingJobStore, PollingWorker, parsePollingIntervalMs } from './services/polling.js';
+import { app, apiRateLimitStore } from './app.js';
+import { initializeQueue, closeQueue, startRetryWorker, listDlqEntries, writeToDlq } from './queue.js';
+import { PollingJobStore, PollingWorker } from './services/polling.js';
 import ChessPlatformPoller from './services/game-poller.js';
 import { getCurrentLedger } from './services/stellar.js';
 import { retryDlqSubmission, type OracleSubmission } from './services/oracle-submit.js';
@@ -213,41 +207,21 @@ async function main() {
       );
     });
 
-    // Graceful shutdown (#1719) — see shutdown.ts for the full sequencing
-    // rationale (stop accepting new connections, drain in-flight work, close
-    // stores, force-exit on timeout).
-    const shutdown = createShutdownHandler({
-      server,
-      stopPollingWorker,
-      stopRetryWorker,
-      stopDlqEviction,
-      stopOutboxDispatcher: async () => {
-        await Promise.all([
-          stopWebhookRetryWorker(),
-          stopMatchStateSync?.(),
-        ]);
-      },
-      closeQueue,
-      closeMatchStore,
-      closeCircuitBreakerStore,
-      closeCredentialStore,
-      logger,
-      shutdownTimeoutMs: Number(process.env.SHUTDOWN_TIMEOUT_MS ?? 30_000),
-    });
+    // Graceful shutdown
+    const shutdown = async () => {
+      logger.info('Shutting down gracefully...');
+      stopPollingWorker();
+      stopRetryWorker();
+      apiRateLimitStore.destroy();
+      await closeQueue();
+      server.close(() => {
+        logger.info('Server closed');
+        process.exit(0);
+      });
+    };
 
-    process.on('SIGTERM', () => void shutdown('SIGTERM'));
-    process.on('SIGINT', () => void shutdown('SIGINT'));
-
-    // Storage capacity alarms (#105) and the live database restore trigger
-    // (#108); see maintenance.ts.
-    const { installMaintenance } = await import('./maintenance.js');
-    installMaintenance({
-      logger,
-      isSettled: async (entry) => {
-        const matchId = (entry.payload as { matchId?: unknown } | null)?.matchId;
-        return typeof matchId === 'number' ? checkResultExistsOnChain(matchId) : false;
-      },
-    });
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
   } catch (error) {
     logger.critical({ error }, 'Failed to start server');
     process.exit(1);

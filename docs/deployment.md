@@ -69,6 +69,23 @@ The local build should produce identical hashes to the CI artifact.
 - **Stellar deployer account** funded with XLM (testnet XLM is free via Friendbot; mainnet requires real XLM)
 - **`git`** checkout of the repository at the commit to deploy
 
+## Backend Container Image
+
+The backend image is published to GHCR by `.github/workflows/backend-container.yml` after
+pushes to `master` and version tags. Deployments should use a commit-SHA tag to identify the
+source revision:
+
+```bash
+docker pull ghcr.io/qingqosh/smile4money/backend:sha-<commit>
+docker run -d --name smile4money-backend --restart unless-stopped \
+  -p 4000:4000 -v smile4money-data:/app/data --env-file .env \
+  ghcr.io/qingqosh/smile4money/backend:sha-<commit>
+```
+
+The workflow also publishes `master`, `latest` (on the default branch), and pushed version
+tags. Pin the image digest for strict immutability. GHCR packages may be private by default;
+configure package visibility in GitHub if deployment hosts need unauthenticated pulls.
+
 ## Testnet Deployment
 
 ### 1. Create and fund a deployer identity
@@ -90,8 +107,9 @@ curl -sf "https://friendbot.stellar.org?addr=$(stellar keys address deployer)"
 ```
 
 **Expected output:**
+
 ```json
-{"message": "Account created!", "hash": "..."}
+{ "message": "Account created!", "hash": "..." }
 ```
 
 ### 2. Run the deploy script
@@ -115,6 +133,7 @@ The script performs these steps in order:
 The script stops with an error if either on-chain hash does not match the local build artifact. Successful checks log both hash values.
 
 **Expected output:**
+
 ```
 Deployer: GABCDEF123...
 Funding deployer account via friendbot...
@@ -327,6 +346,7 @@ stellar keys address deployer
 ```
 
 The account needs enough for:
+
 - Escrow contract deploy fee
 - Oracle contract deploy fee
 - Two initialization invocations
@@ -341,12 +361,14 @@ The account needs enough for:
 ```
 
 The script is identical to the testnet version except:
+
 - Targets `mainnet` network and RPC endpoints.
 - Does **not** call Friendbot (no Friendbot exists for mainnet).
 - Prompts for confirmation before proceeding.
 - Updates all `STELLAR_NETWORK` and `VITE_STELLAR_NETWORK` fields in `.env` to `mainnet`.
 
 **Expected output:**
+
 ```
 Deployer: GXYZ...
 Network:  mainnet (PUBLIC — real XLM will be spent)
@@ -696,6 +718,7 @@ The Stellar CLI is not installed or not in `PATH`.
 The deployer keypair has not been created yet.
 
 **Fix:**
+
 ```bash
 stellar keys generate deployer --network testnet
 ```
@@ -705,6 +728,7 @@ stellar keys generate deployer --network testnet
 The deployer account has no XLM balance.
 
 **Fix (testnet):** The deploy script funds via Friendbot automatically. If it fails, run manually:
+
 ```bash
 curl -sf "https://friendbot.stellar.org?addr=$(stellar keys address deployer)"
 ```
@@ -716,10 +740,13 @@ curl -sf "https://friendbot.stellar.org?addr=$(stellar keys address deployer)"
 The WASM build failed or produced output in an unexpected location.
 
 **Fix:** Run the build separately to see errors:
+
 ```bash
 cargo build --target wasm32-unknown-unknown --release
 ```
+
 Common causes:
+
 - Missing `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`
 - Rust toolchain too old: `rustup update`
 - Compilation errors in contract code
@@ -741,7 +768,9 @@ The contract invocation succeeded but the response format was unexpected. This u
 Network congestion or RPC endpoint issues.
 
 **Fix:** Retry the command. If the problem persists, verify the RPC endpoint is healthy:
+
 ```bash
 curl -s <rpc-url> | head -20
 ```
+
 You can also increase timeouts with the `--timeout` flag on `stellar` commands.

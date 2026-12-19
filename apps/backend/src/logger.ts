@@ -46,7 +46,7 @@ const NUMERIC_FIELDS = new Set([
 const ENUM_FIELDS: Record<string, readonly string[]> = {
   method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
   platform: ['lichess', 'chessdotcom'],
-  state: ['CLOSED', 'OPEN', 'HALF_OPEN'],
+  state: ['CLOSED', 'OPEN', 'HALF_OPEN', 'paused', 'unpaused'],
   store: ['sqlite', 'memory', 'mongodb'],
   sqlite_error_code: ['SQLITE_BUSY', 'SQLITE_LOCKED'],
   metric: ['oracle_dlq_depth'],
@@ -56,6 +56,7 @@ const ENUM_FIELDS: Record<string, readonly string[]> = {
   operation: ['submit_result', 'has_result', 'fetch_result'],
   config_field: ['endpoint', 'credential'],
   alert: ['degraded', 'ok'],
+  contract: ['escrow'],
   auth_failure_reason: [
     'missing_header',
     'invalid_payload',

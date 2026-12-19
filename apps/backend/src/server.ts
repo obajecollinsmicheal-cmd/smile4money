@@ -17,6 +17,10 @@ import { initializeValidateGameCache } from './services/validate-game-service.js
 import { createShutdownHandler } from './shutdown.js';
 import { resolveNetworkConfig } from './config/network.js';
 import { startMatchStateSync } from './services/match-state-sync.js';
+import {
+  ContractPauseMonitor,
+  createEscrowPauseReader,
+} from './services/contract-pause-monitor.js';
 import { startWebhookRetryWorker } from './services/webhooks.js';
 import {
   initializeCredentialStore,
@@ -98,6 +102,7 @@ async function main() {
     logger.info('Match store initialized');
     const stopWebhookRetryWorker = startWebhookRetryWorker(matchStore);
     let stopMatchStateSync: (() => Promise<void>) | undefined;
+    let stopContractPauseMonitor: (() => Promise<void>) | undefined;
     const chainConfigPresent = [
       process.env.STELLAR_RPC_URL,
       process.env.STELLAR_NETWORK_PASSPHRASE,
@@ -116,6 +121,18 @@ async function main() {
       );
     } else {
       logger.info({}, 'match_state_sync_disabled_missing_chain_configuration');
+    }
+    if (network.contracts.escrow) {
+      const pauseMonitor = new ContractPauseMonitor(
+        createEscrowPauseReader({
+          rpcUrl: network.rpcUrl,
+          networkPassphrase: network.networkPassphrase,
+          contractId: network.contracts.escrow,
+        }),
+      );
+      stopContractPauseMonitor = pauseMonitor.start(15_000);
+    } else {
+      logger.info({}, 'contract_pause_monitor_disabled_missing_escrow');
     }
 
     // Initialize the circuit breaker with SQLite-backed persistence (#1716),
@@ -225,6 +242,7 @@ async function main() {
         await Promise.all([
           stopWebhookRetryWorker(),
           stopMatchStateSync?.(),
+          stopContractPauseMonitor?.(),
         ]);
       },
       closeQueue,

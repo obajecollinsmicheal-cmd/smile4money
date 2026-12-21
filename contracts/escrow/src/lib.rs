@@ -2582,6 +2582,9 @@ mod tests_stake_rules;
 mod tests_payouts;
 
 #[cfg(test)]
+mod tests_allowance_cancel_reserve;
+
+#[cfg(test)]
 mod tests_fees_history;
 
 #[cfg(test)]

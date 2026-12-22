@@ -23,6 +23,72 @@ import {
   closeCredentialStore,
 } from './services/credential-store.js';
 import logger from './logger.js';
+import { BackupScheduler } from './store/backup-scheduler.js';
+import { createS3BackupUploader } from './store/s3-backup-uploader.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function positiveIntegerEnv(name: string, defaultValue: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return defaultValue;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function startEvidenceBackupScheduler(): BackupScheduler | undefined {
+  const enabled =
+    process.env.BACKUP_ENABLED === "true" ||
+    (process.env.NODE_ENV === "production" &&
+      process.env.BACKUP_ENABLED !== "false");
+  if (!enabled) return undefined;
+
+  const bucket = process.env.BACKUP_S3_BUCKET;
+  const encryptionKey = process.env.BACKUP_ENCRYPTION_KEY;
+  if (!bucket || !encryptionKey) {
+    throw new Error(
+      "Production backups require BACKUP_S3_BUCKET and BACKUP_ENCRYPTION_KEY",
+    );
+  }
+
+  const scheduler = new BackupScheduler({
+    databases: [
+      { name: "oracle-evidence", path: evidenceStore.databasePath() },
+    ],
+    backupDir: process.env.BACKUP_DIR ?? "./data/backups",
+    intervalMs: positiveIntegerEnv("BACKUP_INTERVAL_MS", DAY_MS),
+    retentionMs: positiveIntegerEnv("BACKUP_RETENTION_DAYS", 35) * DAY_MS,
+    encryptionKey,
+    upload: createS3BackupUploader({
+      bucket,
+      region: process.env.AWS_REGION ?? "us-east-1",
+      prefix: process.env.BACKUP_S3_PREFIX,
+    }),
+  });
+  scheduler.on("backup", (result) => {
+    if (result.ok) {
+      logger.info(
+        { database: result.database, backup: result.backupPath },
+        "oracle_evidence_backup_replicated",
+      );
+    } else {
+      logger.error(
+        { database: result.database, error: result.error },
+        "oracle_evidence_backup_failed",
+      );
+    }
+  });
+  scheduler.on("scheduler_error", (error: unknown) => {
+    logger.error(
+      { error: error instanceof Error ? error.message : String(error) },
+      "oracle_evidence_backup_scheduler_error",
+    );
+  });
+  scheduler.start();
+  return scheduler;
+}
 
 const port = Number(process.env.PORT || 4000);
 
@@ -96,6 +162,7 @@ async function main() {
     // Initialize the persistent match store (SQLite-backed)
     await initializeMatchStore();
     logger.info('Match store initialized');
+    const backupScheduler = startEvidenceBackupScheduler();
     const stopWebhookRetryWorker = startWebhookRetryWorker(matchStore);
     let stopMatchStateSync: (() => Promise<void>) | undefined;
     const chainConfigPresent = [
@@ -225,6 +292,7 @@ async function main() {
         await Promise.all([
           stopWebhookRetryWorker(),
           stopMatchStateSync?.(),
+          backupScheduler?.stop(),
         ]);
       },
       closeQueue,

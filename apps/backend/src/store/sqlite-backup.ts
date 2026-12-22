@@ -207,7 +207,7 @@ export function pruneBackups(
   if (!fs.existsSync(dir)) return [];
   const base = path.basename(databasePath, path.extname(databasePath));
   const pattern = new RegExp(
-    `^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z)\\.db$`,
+    `^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z)\\.db(?:\\.enc)?$`,
   );
   const backups = fs
     .readdirSync(dir)

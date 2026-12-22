@@ -4,26 +4,29 @@ How the oracle's durable data is backed up, how much can be lost, how long recov
 
 ## Automated backup service
 
-`apps/backend/src/store/backup-scheduler.ts` runs the backups on a schedule inside the backend process. It snapshots every protected database, encrypts each snapshot at rest, prunes past the retention window, and alerts (logs an error and increments the failure counter) when a run fails. The manual CLI below remains available for ad-hoc backups and restores.
+`apps/backend/src/store/backup-scheduler.ts` snapshots `oracle-evidence.db` once per day while the backend is running. It verifies the SQLite snapshot, encrypts it with AES-256-GCM, then uploads it to S3. A run is only reported as successful after S3 accepts the object. Failed snapshots or uploads are logged as errors; an encrypted local copy is retained when upload fails. The manual CLI below remains available for ad-hoc backups and restores.
 
 ### Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BACKUP_ENABLED` | `true` | Set to `false` to disable the scheduler (e.g. in local dev). |
-| `BACKUP_DIR` | `apps/backend/data/backups` | **Backup location.** Directory where encrypted snapshots are written. Point this at a mounted volume or synced directory. |
-| `BACKUP_INTERVAL_MS` | `3600000` (1 hour) | How often the scheduled backup runs. |
-| `BACKUP_RETENTION_DAYS` | `35` | Backups older than this are pruned after each run. |
-| `BACKUP_ENCRYPTION_KEY` | *(none)* | Secret used to encrypt backups at rest (AES-256-GCM). **Required** when `BACKUP_ENABLED` is true; the scheduler refuses to start without it. |
+| `BACKUP_ENABLED` | `true` in production; `false` otherwise | Set explicitly to `true` or `false` to override. Production startup fails if the bucket or encryption key is missing. |
+| `BACKUP_S3_BUCKET` | *(none)* | Required S3 bucket for offsite copies. Use the runtime's IAM role/default AWS credential chain; do not put AWS credentials in app env vars. |
+| `AWS_REGION` | `us-east-1` | AWS region for the bucket. |
+| `BACKUP_S3_PREFIX` | *(empty)* | Optional object-key prefix, e.g. `oracle-db-backups`. |
+| `BACKUP_DIR` | `./data/backups` | Local staging directory for encrypted snapshots. |
+| `BACKUP_INTERVAL_MS` | `86400000` (24 hours) | How often the scheduled backup runs. |
+| `BACKUP_RETENTION_DAYS` | `35` | Local encrypted backups older than this are pruned after each run. Apply an equivalent S3 lifecycle expiration policy. |
+| `BACKUP_ENCRYPTION_KEY` | *(none)* | Secret used to encrypt backups at rest (AES-256-GCM). Required when backups are enabled; store it outside the database host and S3 bucket. |
 
-The scheduler backs up both `oracle-queue.db` and `match-store.db` on each run.
+The scheduler backs up `oracle-evidence.db`, which contains the append-only oracle decision history. S3 bucket access should be private and limited to the backend's IAM role and recovery operators. Enable S3 bucket versioning and configure lifecycle expiration to match `BACKUP_RETENTION_DAYS`.
 
 ### Encryption at rest
 
 - Each snapshot is encrypted with AES-256-GCM using a key derived from `BACKUP_ENCRYPTION_KEY`.
 - Encrypted files are named `<database>.<UTC time>.db.enc` and carry the IV and auth tag alongside the ciphertext. A tampered or truncated file fails authentication on decrypt.
 - Store `BACKUP_ENCRYPTION_KEY` in the platform's secret manager, **not** in the repo or the backup directory. Losing the key means the backups cannot be restored.
-- Because files are already encrypted, the off-host copy step does not need to add its own encryption (though it may).
+- S3 server-side encryption is also enabled for uploaded objects. The application encryption key is still required to restore the file.
 =======
 
 Three mechanisms keep this document honest:
@@ -41,22 +44,22 @@ Three mechanisms keep this document honest:
 
 The chain is the source of truth for funds and match state. These databases hold work in progress that the chain does not know about yet. That is exactly what a backup has to save.
 
-Rate-limit and circuit-breaker databases hold short-lived counters that rebuild on their own. They are not backed up.
+The current automated job specifically protects the evidence history. Rate-limit and circuit-breaker databases hold short-lived counters that rebuild on their own and are not backed up by this job.
 
 ## Objectives
 
 | Objective | Target | How it is met |
 |---|---|---|
-| **Backup frequency** | Every hour, plus before every deploy | Scheduled `db-backup backup` (below) |
-| **Recovery point (RPO)** | At most **1 hour** of new entries lost | Hourly online snapshots |
+| **Backup frequency** | Daily | In-process scheduler and S3 upload |
+| **Recovery point (RPO)** | At most **24 hours** of new evidence lost | Daily online snapshots |
 | **Recovery time (RTO)** | Service accepting work again within **30 minutes** of the decision to restore | Restore is one command; the databases are small |
 | **Retention** | **35 days**, and always at least the newest backup | `pruneBackups`, run after every backup |
 | **Rehearsal** | Every CI run (automated), plus a manual drill each quarter | `sqlite-backup-restore.test.ts`; drill steps below |
-| **Integrity** | Checked hourly, results recorded, failures alerted | `sqlite-integrity.ts`; see *Integrity checks* below |
+| **Integrity** | Every snapshot | `PRAGMA integrity_check` before encryption and upload |
 
-The RTO and RPO targets are **validated by the quarterly drill**: if a timed restore from a real backup exceeds 30 minutes, or the drill shows more than an hour of data at risk, the targets or the procedure must be revised.
+The RTO and RPO targets are **validated by the quarterly drill**: if a timed restore from a real backup exceeds 30 minutes, or the drill shows more than 24 hours of data at risk, the targets or the procedure must be revised.
 
-**What a 1-hour RPO means in practice.** A settlement that entered the queue after the last backup is lost on restore. The match stays `Active` or `PendingResult` on-chain, so nothing is paid out wrongly. Operators re-submit the result once the oracle is back; see *After a restore* below. If the result can't be recovered, both players can reclaim their stakes with `claim_timeout` after the on-chain timeout (about 7 days).
+**What a 24-hour RPO means in practice.** Evidence recorded after the last daily backup may be lost if the host and its local staging volume are destroyed. On-chain state remains the source of truth for funds and match state.
 
 ## Taking backups
 
@@ -71,10 +74,10 @@ npx tsx src/cli/db-backup.ts backup data/match-store.db  /var/backups/oracle
 
 - **Safe while running.** Backups use SQLite's `VACUUM INTO`, which takes a consistent snapshot while the service keeps writing (WAL mode). Each backup is a single self-contained file.
 - **Never overwrites.** Files are named `<database>.<UTC time>.db`, and an existing file is never overwritten.
-- **Store off-host.** Keep backups off the host: copy `BACKUP_DIR` to object storage after each run. The files are already encrypted at rest; the tables hold usernames and wallet addresses, so restrict access to operators.
-- **Alert on failure.** The scheduler logs an error and increments a failure counter when a run fails; wire that counter to your alerting. If you run the CLI manually instead, alert when it exits non-zero.
+- **Store off-host.** The runtime uploader sends each encrypted snapshot to the configured private S3 bucket; successful S3 upload is required for a successful run.
+- **Alert on failure.** The scheduler logs an error when snapshot verification or S3 upload fails. Forward `oracle_evidence_backup_failed` and `oracle_evidence_backup_scheduler_error` to operational alerting.
 
-The scheduler replaces the need for a crontab. If you prefer an external scheduler, disable `BACKUP_ENABLED` and keep the cron entries below:
+The scheduler replaces the need for a crontab. For production, configure `BACKUP_S3_BUCKET`, `BACKUP_ENCRYPTION_KEY`, and IAM permissions for `s3:PutObject` on the configured prefix. If you disable the in-process scheduler, provide an equivalent external backup and offsite-upload process.
 
 ```cron
 0 * * * * cd /srv/smile4money/apps/backend && npx tsx src/cli/db-backup.ts backup data/oracle-queue.db /var/backups/oracle

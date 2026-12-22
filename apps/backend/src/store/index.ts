@@ -32,5 +32,6 @@ export async function initializeMatchStore(): Promise<void> {
 
 export async function closeMatchStore(): Promise<void> {
   await matchStore.close();
+  await evidenceStore.close();
   await sessionStore.close();
 }

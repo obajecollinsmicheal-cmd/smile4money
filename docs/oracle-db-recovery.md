@@ -36,7 +36,7 @@ three databases exist and are included in the deployed schedule.
 - When `BACKUP_ENCRYPTION_KEY` is supplied, each snapshot is encrypted with AES-256-GCM using a key derived from it.
 - Encrypted files are named `<database>.<UTC time>.db.enc` and carry the IV and auth tag alongside the ciphertext. A tampered or truncated file fails authentication on decrypt.
 - Store `BACKUP_ENCRYPTION_KEY` in the platform's secret manager, **not** in the repo or the backup directory. Losing the key means the backups cannot be restored.
-- Because files are already encrypted, the off-host copy step does not need to add its own encryption (though it may).
+- S3 server-side encryption is also enabled for uploaded objects. The application encryption key is still required to restore the file.
 =======
 
 Three mechanisms keep this document honest:
@@ -55,7 +55,7 @@ Three mechanisms keep this document honest:
 
 The chain is the source of truth for funds and match state. These databases hold work in progress that the chain does not know about yet. That is exactly what a backup has to save.
 
-Rate-limit and circuit-breaker databases hold short-lived counters that rebuild on their own. They are not backed up.
+The current automated job specifically protects the evidence history. Rate-limit and circuit-breaker databases hold short-lived counters that rebuild on their own and are not backed up by this job.
 
 ## Objectives
 
@@ -70,7 +70,7 @@ Rate-limit and circuit-breaker databases hold short-lived counters that rebuild 
 
 The RTO and RPO targets must be **validated by a quarterly drill using a real off-host backup**. A CI helper test is not a production recovery drill. If a timed restore exceeds 30 minutes, or the newest usable backup is more than an hour old, the target is missed and the procedure or objective must be revised.
 
-**What a 1-hour RPO means in practice.** A settlement that entered the queue after the last backup is lost on restore. The match stays `Active` or `PendingResult` on-chain, so nothing is paid out wrongly. Operators re-submit the result once the oracle is back; see *After a restore* below. If the result can't be recovered, both players can reclaim their stakes with `claim_timeout` after the on-chain timeout (about 7 days).
+**What a 24-hour RPO means in practice.** Evidence recorded after the last daily backup may be lost if the host and its local staging volume are destroyed. On-chain state remains the source of truth for funds and match state.
 
 ## Taking backups
 

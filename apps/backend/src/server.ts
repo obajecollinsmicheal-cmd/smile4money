@@ -122,6 +122,7 @@ async function main() {
     // Initialize the persistent match store (SQLite-backed)
     await initializeMatchStore();
     logger.info('Match store initialized');
+    const backupScheduler = startEvidenceBackupScheduler();
     const stopWebhookRetryWorker = startWebhookRetryWorker(matchStore);
     let stopMatchStateSync: (() => Promise<void>) | undefined;
     let settlementClient: SorobanSettlementClient | undefined;

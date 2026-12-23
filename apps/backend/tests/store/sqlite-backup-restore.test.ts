@@ -251,19 +251,25 @@ describe('db-backup CLI (#104)', () => {
 
 describe('scheduled encrypted backups (#2191)', () => {
   const key = 'test-backup-key-0123456789abcdef';
-  const intervalMs = 60_000;
+  const intervalMs = 1_100;
 
-  function schedulerFor(dbPath: string, backupDir: string, encryptionKey = key) {
+  function schedulerFor(
+    dbPath: string,
+    backupDir: string,
+    encryptionKey = key,
+    upload: (filePath: string, objectKey: string) => Promise<void> = async () => {},
+  ) {
     return new BackupScheduler({
       databases: [{ name: 'oracle-evidence', path: dbPath }],
       backupDir,
       intervalMs,
       retentionMs: 35 * 24 * 60 * 60 * 1000,
       encryptionKey,
+      upload,
     });
   }
 
-  it('runs on its interval and writes encrypted backups to BACKUP_DIR', async () => {
+  it('verifies, encrypts and replicates each backup before reporting success', async () => {
     const dbPath = path.join(dir, 'oracle-evidence.db');
     const backupDir = path.join(dir, 'configured-backups');
     const live = new SQLiteQueueStore(dbPath);
@@ -271,7 +277,10 @@ describe('scheduled encrypted backups (#2191)', () => {
     await live.add(settlement('sched', 7, 'Player1'));
     await live.close();
 
-    const scheduler = schedulerFor(dbPath, backupDir);
+    const uploads: Array<{ filePath: string; objectKey: string }> = [];
+    const scheduler = schedulerFor(dbPath, backupDir, key, async (filePath, objectKey) => {
+      uploads.push({ filePath, objectKey });
+    });
     const first = await scheduler.runOnce();
     expect(first).toHaveLength(1);
     expect(first[0].ok).toBe(true);
@@ -283,15 +292,43 @@ describe('scheduled encrypted backups (#2191)', () => {
     // Encrypted at rest: the plaintext SQLite header must not be present.
     const raw = fs.readFileSync(backupPath);
     expect(raw.subarray(0, 16).toString('latin1')).not.toContain('SQLite format 3');
+    expect(uploads).toEqual([
+      {
+        filePath: backupPath,
+        objectKey: expect.stringMatching(/^oracle-evidence\/oracle-evidence\..+\.db\.enc$/),
+      },
+    ]);
 
     // The scheduler fires on its interval without manual intervention.
     const runs: number[] = [];
     scheduler.on('backup', () => runs.push(Date.now()));
     scheduler.start();
-    await new Promise((resolve) => setTimeout(resolve, intervalMs + 250));
-    scheduler.stop();
+    await new Promise((resolve) => setTimeout(resolve, intervalMs + 100));
+    await scheduler.stop();
     expect(runs.length).toBeGreaterThanOrEqual(1);
     expect(fs.readdirSync(backupDir).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps the encrypted local copy and reports failure when S3 upload fails', async () => {
+    const dbPath = path.join(dir, 'oracle-evidence.db');
+    const backupDir = path.join(dir, 'configured-backups');
+    const live = new SQLiteQueueStore(dbPath);
+    await live.initialize();
+    await live.add(settlement('upload-failure', 8, 'Draw'));
+    await live.close();
+
+    const scheduler = schedulerFor(dbPath, backupDir, key, async () => {
+      throw new Error('S3 unavailable');
+    });
+    const [result] = await scheduler.runOnce();
+
+    expect(result).toMatchObject({
+      database: 'oracle-evidence',
+      ok: false,
+      error: 'S3 unavailable',
+    });
+    expect(result.backupPath).toMatch(/\.db\.enc$/);
+    expect(fs.existsSync(result.backupPath!)).toBe(true);
   });
 
   it('decrypts and restores a scheduled backup after losing the database', async () => {

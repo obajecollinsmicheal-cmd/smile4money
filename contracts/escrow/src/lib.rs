@@ -492,6 +492,12 @@ impl EscrowContract {
         Ok(())
     }
 
+    fn bump_instance_ttl(env: &Env) {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+    }
+
     /// Validate that every byte of `game_id` belongs to the set `[A-Za-z0-9_-]`.
     ///
     /// This enforces printable ASCII and prevents null bytes, control characters,
@@ -1066,6 +1072,11 @@ impl EscrowContract {
         if Self::is_paused(&env) {
             return Err(Error::ContractPaused);
         }
+
+        // Check rate limit on deposit for player
+        let rate_limit_key = DataKey::PlayerDepositRate(player.clone());
+        let current_ledger = check_rate_limit(&env, &player, &rate_limit_key)?;
+        record_rate_limit(&env, &rate_limit_key, current_ledger);
 
         let mut m: Match = env
             .storage()
